@@ -1,0 +1,20 @@
+# Godot caches (rebuilt automatically when you open the project)
+.godot/
+.import/
+
+# Builds: the APK is too big for the repo. Upload it to a GitHub Release instead.
+Build/
+*.apk
+*.idsig
+*.aab
+*.zip
+
+# Signing keys and passwords: never commit these
+export_credentials.cfg
+*.keystore
+*.jks
+
+# OS junk
+Thumbs.db
+desktop.ini
+.DS_Store

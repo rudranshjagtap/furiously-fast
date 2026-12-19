@@ -1,0 +1,8 @@
+# Normalize line endings so Windows and Linux agree
+* text=auto eol=lf
+
+# Binary files
+*.png binary
+*.wav binary
+*.glb binary
+*.apk binary

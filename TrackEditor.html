@@ -1,0 +1,538 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Phone Racer - Track Editor</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  :root { --bg:#14161b; --panel:#1d2027; --line:#2c313b; --text:#e8eaee; --dim:#9aa1ad; --accent:#ff9a1f; }
+  * { box-sizing: border-box; }
+  html, body { margin:0; height:100%; background:var(--bg); color:var(--text); font:14px/1.4 system-ui, Segoe UI, sans-serif; }
+  #app { display:flex; height:100%; }
+  #side { width:290px; min-width:290px; background:var(--panel); border-right:1px solid var(--line); overflow-y:auto; padding:12px 14px 20px; }
+  #side h1 { font-size:18px; margin:2px 0 10px; }
+  #side h2 { font-size:12px; text-transform:uppercase; letter-spacing:.08em; color:var(--dim); margin:16px 0 6px; }
+  label { display:block; margin:6px 0 2px; color:var(--dim); font-size:12px; }
+  input[type=text], select { width:100%; padding:6px 8px; background:#111318; color:var(--text); border:1px solid var(--line); border-radius:6px; font:inherit; }
+  input[type=range] { width:100%; accent-color: var(--accent); }
+  .row { display:flex; gap:6px; flex-wrap:wrap; }
+  button { background:#2a2f39; color:var(--text); border:1px solid #3a404c; border-radius:7px; padding:6px 9px; font:inherit; cursor:pointer; }
+  button:hover { background:#343a46; }
+  button.primary { background:var(--accent); border-color:var(--accent); color:#1a1205; font-weight:600; }
+  .tools { display:grid; grid-template-columns:1fr 1fr; gap:5px; }
+  .tool { text-align:left; display:flex; align-items:center; gap:7px; padding:6px 8px; }
+  .tool .sw { width:14px; height:14px; border-radius:3px; flex:none; }
+  .tool.on { outline:2px solid var(--accent); background:#3a3122; }
+  .tool kbd { margin-left:auto; color:var(--dim); font-size:11px; }
+  #hint { background:#111318; border:1px solid var(--line); border-radius:8px; padding:8px 10px; color:#cfd3da; font-size:12.5px; margin-top:8px; min-height:54px; }
+  #stats { font-size:12.5px; color:#cfd3da; }
+  #warn { color:#ff7b6b; font-size:12.5px; margin-top:6px; }
+  #main { flex:1; position:relative; }
+  canvas { display:block; width:100%; height:100%; cursor:crosshair; }
+  #toast { position:absolute; left:50%; top:14px; transform:translateX(-50%); background:#000c; padding:7px 14px; border-radius:8px; display:none; }
+  .small { font-size:12px; color:var(--dim); }
+  code { background:#0e1014; padding:1px 4px; border-radius:4px; }
+</style>
+</head>
+<body>
+<div id="app">
+  <div id="side">
+    <h1>Phone Racer track editor</h1>
+
+    <h2>File</h2>
+    <div class="row">
+      <button id="bNew">New</button>
+      <button id="bOpen">Open file…</button>
+      <button id="bSave" class="primary">Save track</button>
+    </div>
+    <input id="fileIn" type="file" accept=".json,application/json" hidden>
+    <label for="tpl">Start from a track</label>
+    <select id="tpl"></select>
+    <p class="small">Save into <code>PhoneRacer\Game\custom_tracks\</code>, then press <b>T</b> in the game lobby to cycle to your track.</p>
+
+    <h2>Track</h2>
+    <label for="name">Name</label>
+    <input id="name" type="text" maxlength="24">
+    <label for="theme">Ground</label>
+    <select id="theme">
+      <option value="grass">Grass (trees, bushes, flowers)</option>
+      <option value="desert">Desert (cacti, mesas, palms)</option>
+      <option value="snow">Snow (pines, snowmen, frozen water)</option>
+    </select>
+    <label for="width">Road width: <span id="widthV"></span> m</label>
+    <input id="width" type="range" min="10" max="24" step="0.5">
+    <label for="amount">Extra random scenery: <span id="amountV"></span></label>
+    <input id="amount" type="range" min="0" max="2" step="0.1">
+    <label><input id="frozen" type="checkbox"> Frozen water (ice)</label>
+
+    <h2>Tools</h2>
+    <div class="tools" id="tools"></div>
+    <div id="hint"></div>
+    <div class="row" style="margin-top:8px">
+      <button id="bNewRiver">New river</button>
+      <button id="bReverse">Reverse direction</button>
+      <button id="bUndo">Undo</button>
+      <button id="bRedo">Redo</button>
+    </div>
+    <div class="row" style="margin-top:6px">
+      <button id="bClearObj">Clear placed objects</button>
+      <button id="bFit">Fit view</button>
+    </div>
+
+    <h2>Info</h2>
+    <div id="stats"></div>
+    <div id="warn"></div>
+    <p class="small">Mouse: left = place / drag, right-click = delete, wheel = zoom, right-drag or middle-drag = pan. Hold Shift while dragging with a tree/rock tool to paint many. Ctrl+Z undo, Ctrl+S save.</p>
+  </div>
+  <div id="main"><canvas id="cv"></canvas><div id="toast"></div></div>
+</div>
+
+<script>
+"use strict";
+// ---------------------------------------------------------------- constants shared with the game
+// Layout units: the game multiplies them by SCALE to get metres (track.gd).
+const SCALE = 2.8;
+const SAMPLES = 24;              // per road segment, same as track.gd
+const BOUND = { x: 146, z: 114 }; // ground is 820 x 640 m
+const WALL_GAP = 3.5;            // m of verge between road edge and barrier
+const RIVER_HALF = 8 / SCALE, BANK = 4 / SCALE;
+const THEMES = {
+  grass:  { ground: "#4f7d3a", grid: "#5a8a44", bank: "#8a6b44" },
+  desert: { ground: "#c98a4b", grid: "#d39a5c", bank: "#8a6b44" },
+  snow:   { ground: "#dfe8ee", grid: "#cfdbe3", bank: "#7f8d96" },
+};
+const OBJ = {
+  tree:    { label: "Tree",      color: "#2f7a35", r: 2.2 },
+  pine:    { label: "Pine",      color: "#1f5c3a", r: 2.0 },
+  bush:    { label: "Bush",      color: "#5a9a3c", r: 1.2 },
+  flowers: { label: "Flowers",   color: "#e91e63", r: 1.0 },
+  rock:    { label: "Rock",      color: "#8d8f93", r: 1.8 },
+  cactus:  { label: "Cactus",    color: "#4f8a3c", r: 1.0 },
+  palm:    { label: "Palm",      color: "#3f8f3a", r: 1.8 },
+  mesa:    { label: "Mesa rock", color: "#b5653a", r: 4.6 },
+  snowman: { label: "Snowman",   color: "#f7fbfd", r: 1.0 },
+};
+const TOOLS = [
+  { id: "road",  label: "Road",        color: "#43464d", key: "1",
+    hint: "Click empty ground to add a road point. Click ON the road to insert a point there. Drag points to bend the road. Right-click a point to delete it. The green flag is the start; the race drives towards point 2." },
+  { id: "pad",   label: "Boost pad",   color: "#ff9a1f", key: "2", hint: "Click on the road to put a boost pad there. Right-click a pad to remove it." },
+  { id: "stand", label: "Grandstand",  color: "#d63a3a", key: "3", hint: "Click beside the road to build a grandstand with a crowd. It turns to face the nearest road by itself. With none placed, the game puts one at the start." },
+  { id: "river", label: "River",       color: "#2f86c8", key: "4", hint: "Click to add points to the river. Press 'New river' to start another one. Where a road crosses water the game builds a bridge." },
+  { id: "lake",  label: "Lake",        color: "#48a6e0", key: "5", hint: "Click to make a lake. Drag the middle to move it, drag the edge dot to resize. Right-click to delete." },
+  { id: "tree",  key: "6" }, { id: "pine", key: "7" }, { id: "bush", key: "8" }, { id: "rock", key: "9" },
+  { id: "cactus", key: "" }, { id: "palm", key: "" }, { id: "mesa", key: "" }, { id: "snowman", key: "" }, { id: "flowers", key: "" },
+  { id: "erase", label: "Eraser",      color: "#ff5a5a", key: "E", hint: "Click anything to delete it (road points, pads, stands, water, objects)." },
+];
+for (const t of TOOLS) if (OBJ[t.id]) { t.label = OBJ[t.id].label; t.color = OBJ[t.id].color;
+  t.hint = `Click to place a ${OBJ[t.id].label.toLowerCase()}. Hold Shift and drag to paint lots. Right-click to remove. You can place any object on any ground type.`; }
+
+// Built-in tracks (copied from tracks.gd) as starting points.
+const TEMPLATES = {
+  "Meadow Loop": { theme: "grass", width: 15, amount: 1, river: [[-150,-70],[-110,-35],[-70,-18],[-42,-12]], lakes: [[-38,-10,13]],
+    points: [[0,45],[45,45],[78,30],[85,-2],[62,-30],[25,-22],[5,-48],[-38,-52],[-72,-28],[-78,8],[-50,38]], pads: [0.22,0.55,0.83] },
+  "Canyon Hook": { theme: "desert", width: 14, amount: 1, river: [[-130,5],[-70,10],[-20,20],[30,-10],[80,-35],[130,-30]], lakes: [[10,5,10]],
+    points: [[-10,60],[45,62],[88,40],[70,10],[95,-22],[70,-62],[25,-48],[-5,-70],[-55,-62],[-90,-25],[-55,-5],[-88,25],[-55,58]], pads: [0.12,0.38,0.62,0.9] },
+  "Snow Ring": { theme: "snow", width: 16, amount: 1, river: [[-120,-15],[-60,0],[0,8],[60,-5],[120,5]], lakes: [],
+    points: [[0,55],[55,50],[80,15],[70,-35],[30,-60],[-30,-58],[-75,-30],[-80,15],[-50,50]], pads: [0.3,0.75] },
+  "Blank oval": { theme: "grass", width: 15, amount: 1, river: null, lakes: [],
+    points: [[0,60],[70,55],[110,0],[70,-55],[0,-60],[-70,-55],[-110,0],[-70,55]], pads: [0.25,0.75] },
+};
+
+// ---------------------------------------------------------------- state
+let T = blankTrack();
+let tool = "road";
+let curRiver = 0;
+let undoStack = [], redoStack = [];
+let samples = [], sampleTan = [];
+const cv = document.getElementById("cv"), ctx = cv.getContext("2d");
+let view = { cx: 0, cz: 0, s: 4 }; // screen px per layout unit
+let drag = null, hover = null, mouse = { x: 0, z: 0, sx: 0, sy: 0 };
+
+function blankTrack() { return fromTemplate("Blank oval", "My track"); }
+function fromTemplate(key, name) {
+  const t = TEMPLATES[key];
+  return {
+    name: name || key + " copy", theme: t.theme, width: t.width, amount: t.amount, frozen: t.theme === "snow",
+    points: t.points.map(p => [...p]), pads: [...t.pads],
+    rivers: t.river ? [t.river.map(p => [...p])] : [], lakes: t.lakes.map(l => [...l]),
+    stands: [], objects: {},
+  };
+}
+
+// ---------------------------------------------------------------- geometry
+function catmull(p0, p1, p2, p3, t) {
+  const t2 = t * t, t3 = t2 * t;
+  return [0, 1].map(k => 0.5 * ((2 * p1[k]) + (-p0[k] + p2[k]) * t + (2 * p0[k] - 5 * p1[k] + 4 * p2[k] - p3[k]) * t2 + (-p0[k] + 3 * p1[k] - 3 * p2[k] + p3[k]) * t3));
+}
+function resample() {
+  samples = []; const P = T.points, n = P.length;
+  if (n < 3) { sampleTan = []; return; }
+  for (let i = 0; i < n; i++) {
+    const p0 = P[(i - 1 + n) % n], p1 = P[i], p2 = P[(i + 1) % n], p3 = P[(i + 2) % n];
+    for (let s = 0; s < SAMPLES; s++) samples.push(catmull(p0, p1, p2, p3, s / SAMPLES));
+  }
+  const m = samples.length;
+  sampleTan = samples.map((_, i) => { const a = samples[(i - 1 + m) % m], b = samples[(i + 1) % m]; const dx = b[0] - a[0], dz = b[1] - a[1]; const l = Math.hypot(dx, dz) || 1; return [dx / l, dz / l]; });
+}
+function riverLine(rp) {
+  const out = [], n = rp.length;
+  if (n < 2) return rp.slice();
+  for (let i = 0; i < n - 1; i++) {
+    const p0 = rp[Math.max(i - 1, 0)], p1 = rp[i], p2 = rp[i + 1], p3 = rp[Math.min(i + 2, n - 1)];
+    for (let s = 0; s < 16; s++) out.push(catmull(p0, p1, p2, p3, s / 16));
+  }
+  out.push(rp[n - 1]);
+  return out;
+}
+function nearestSample(x, z) {
+  let best = -1, bd = Infinity;
+  for (let i = 0; i < samples.length; i++) { const d = (samples[i][0] - x) ** 2 + (samples[i][1] - z) ** 2; if (d < bd) { bd = d; best = i; } }
+  return { idx: best, dist: Math.sqrt(bd) };
+}
+const halfW = () => T.width / 2 / SCALE;              // road half width, layout units
+const wallLim = () => (T.width / 2 + WALL_GAP) / SCALE;
+function lapLength() { let L = 0; for (let i = 0; i < samples.length; i++) { const a = samples[i], b = samples[(i + 1) % samples.length]; L += Math.hypot(b[0] - a[0], b[1] - a[1]); } return L * SCALE; }
+function selfTouch() {
+  // Any two road samples far apart along the lap but close in space = the road crosses or touches itself.
+  const m = samples.length, lim = wallLim() * 2 + 1.5, skip = Math.round(SAMPLES * 1.2);
+  for (let i = 0; i < m; i += 2) for (let j = i + skip; j < m; j += 2) {
+    if (m - j + i < skip) continue;
+    if (Math.hypot(samples[i][0] - samples[j][0], samples[i][1] - samples[j][1]) < lim) return samples[i];
+  }
+  return null;
+}
+function standAcross(s) {
+  const n = nearestSample(s[0], s[1]); if (n.idx < 0) return [0, -1];
+  const dx = s[0] - samples[n.idx][0], dz = s[1] - samples[n.idx][1], l = Math.hypot(dx, dz) || 1;
+  return [dx / l, dz / l];
+}
+
+// ---------------------------------------------------------------- undo / autosave
+function snapshot() { undoStack.push(JSON.stringify(T)); if (undoStack.length > 200) undoStack.shift(); redoStack = []; }
+function undo() { if (!undoStack.length) return; redoStack.push(JSON.stringify(T)); T = JSON.parse(undoStack.pop()); changed(true); }
+function redo() { if (!redoStack.length) return; undoStack.push(JSON.stringify(T)); T = JSON.parse(redoStack.pop()); changed(true); }
+function changed(syncUI) { resample(); if (syncUI) syncInputs(); localStorage.setItem("phoneRacerTrack", JSON.stringify(T)); updateInfo(); draw(); }
+
+// ---------------------------------------------------------------- view
+function resize() { const r = cv.parentElement.getBoundingClientRect(); cv.width = r.width * devicePixelRatio; cv.height = r.height * devicePixelRatio; draw(); }
+function fit() { const r = cv.parentElement.getBoundingClientRect(); view.cx = 0; view.cz = 0; view.s = Math.min(r.width / (BOUND.x * 2 + 10), r.height / (BOUND.z * 2 + 10)); draw(); }
+const sx = x => ((x - view.cx) * view.s + cv.width / devicePixelRatio / 2);
+const sy = z => ((z - view.cz) * view.s + cv.height / devicePixelRatio / 2);
+const wx = px => (px - cv.width / devicePixelRatio / 2) / view.s + view.cx;
+const wz = py => (py - cv.height / devicePixelRatio / 2) / view.s + view.cz;
+const clampB = p => [Math.max(-BOUND.x, Math.min(BOUND.x, p[0])), Math.max(-BOUND.z, Math.min(BOUND.z, p[1]))];
+const r1 = v => Math.round(v * 10) / 10;
+
+// ---------------------------------------------------------------- drawing
+function pathLine(pts, closed) { ctx.beginPath(); pts.forEach((p, i) => i ? ctx.lineTo(sx(p[0]), sy(p[1])) : ctx.moveTo(sx(p[0]), sy(p[1]))); if (closed) ctx.closePath(); }
+function draw() {
+  const W = cv.width / devicePixelRatio, H = cv.height / devicePixelRatio, th = THEMES[T.theme] || THEMES.grass;
+  ctx.setTransform(devicePixelRatio, 0, 0, devicePixelRatio, 0, 0);
+  ctx.fillStyle = "#0c0e12"; ctx.fillRect(0, 0, W, H);
+  // ground + grid
+  ctx.fillStyle = th.ground; ctx.fillRect(sx(-BOUND.x), sy(-BOUND.z), BOUND.x * 2 * view.s, BOUND.z * 2 * view.s);
+  ctx.strokeStyle = th.grid; ctx.lineWidth = 1;
+  for (let x = -140; x <= 140; x += 20) { ctx.beginPath(); ctx.moveTo(sx(x), sy(-BOUND.z)); ctx.lineTo(sx(x), sy(BOUND.z)); ctx.stroke(); }
+  for (let z = -100; z <= 100; z += 20) { ctx.beginPath(); ctx.moveTo(sx(-BOUND.x), sy(z)); ctx.lineTo(sx(BOUND.x), sy(z)); ctx.stroke(); }
+  ctx.lineCap = "round"; ctx.lineJoin = "round";
+  const water = T.frozen ? ["#a9d4ec", "#5f9fc8"] : ["#3f9be0", "#1f6fae"];
+  // rivers
+  T.rivers.forEach((rp, ri) => {
+    const line = riverLine(rp);
+    pathLine(line); ctx.strokeStyle = th.bank; ctx.lineWidth = (RIVER_HALF + BANK) * 2 * view.s; ctx.stroke();
+    ctx.strokeStyle = water[0]; ctx.lineWidth = RIVER_HALF * 2 * view.s; ctx.stroke();
+    if (tool === "river" || tool === "erase") rp.forEach((p, i) => handle(p, ri === curRiver ? "#fff" : "#cde", 5, i === rp.length - 1 && ri === curRiver ? "+" : ""));
+  });
+  // lakes
+  T.lakes.forEach(l => {
+    ctx.beginPath(); ctx.arc(sx(l[0]), sy(l[1]), (l[2] + 4 / SCALE) * view.s, 0, 7); ctx.fillStyle = th.bank; ctx.fill();
+    ctx.beginPath(); ctx.arc(sx(l[0]), sy(l[1]), l[2] * view.s, 0, 7); ctx.fillStyle = water[0]; ctx.fill();
+    if (tool === "lake" || tool === "erase") { handle([l[0], l[1]], "#fff", 5); handle([l[0] + l[2], l[1]], "#ff9a1f", 5); }
+  });
+  // road
+  if (samples.length) {
+    pathLine(samples, true);
+    ctx.strokeStyle = "rgba(255,255,255,0.25)"; ctx.setLineDash([2, 6]); ctx.lineWidth = 1;
+    // barrier lines
+    for (const side of [-1, 1]) { pathLine(samples.map((p, i) => [p[0] + sampleTan[i][1] * side * wallLim(), p[1] - sampleTan[i][0] * side * wallLim()]), true); ctx.stroke(); }
+    ctx.setLineDash([]);
+    pathLine(samples, true); ctx.strokeStyle = "#d63a3a"; ctx.lineWidth = (halfW() * 2 + 2.6 / SCALE) * view.s; ctx.stroke();
+    ctx.strokeStyle = "#3d4047"; ctx.lineWidth = halfW() * 2 * view.s; ctx.stroke();
+    ctx.strokeStyle = "rgba(255,255,255,0.7)"; ctx.lineWidth = Math.max(1, 0.5 / SCALE * view.s); ctx.setLineDash([6, 8]); ctx.stroke(); ctx.setLineDash([]);
+    // boost pads
+    T.pads.forEach(f => { const i = Math.floor(f * samples.length) % samples.length; padIcon(samples[i], sampleTan[i]); });
+    // start line + direction
+    const s0 = samples[0], t0 = sampleTan[0], nx = t0[1], nz = -t0[0], hw = halfW();
+    const cells = 8;
+    for (let c = 0; c < cells; c++) for (let r = 0; r < 2; r++) {
+      const a = -hw + (2 * hw) * c / cells, b = -hw + (2 * hw) * (c + 1) / cells, f0 = r * 0.6, f1 = (r + 1) * 0.6;
+      const q = [[a, f0], [b, f0], [b, f1], [a, f1]].map(([l, f]) => [s0[0] + nx * l + t0[0] * f, s0[1] + nz * l + t0[1] * f]);
+      pathLine(q, true); ctx.fillStyle = (c + r) % 2 ? "#111" : "#fff"; ctx.fill();
+    }
+    const tip = samples[Math.min(10, samples.length - 1)];
+    arrow(s0, tip);
+  }
+  // stands
+  T.stands.forEach(s => standIcon(s));
+  // objects
+  for (const k in T.objects) for (const p of T.objects[k]) objIcon(k, p);
+  // road control points
+  if (tool === "road" || tool === "erase") T.points.forEach((p, i) => handle(p, i === 0 ? "#3ddc6b" : (i === 1 ? "#ffd84a" : "#fff"), i < 2 ? 7 : 6, String(i + 1)));
+  // self-crossing warning marker
+  const st = selfTouch();
+  if (st) { ctx.beginPath(); ctx.arc(sx(st[0]), sy(st[1]), 16, 0, 7); ctx.strokeStyle = "#ff3b30"; ctx.lineWidth = 3; ctx.stroke(); }
+  // hover highlight
+  if (hover) { ctx.beginPath(); ctx.arc(sx(hover.p[0]), sy(hover.p[1]), 11, 0, 7); ctx.strokeStyle = tool === "erase" ? "#ff5a5a" : "#ffd84a"; ctx.lineWidth = 2; ctx.stroke(); }
+  // outline of the world
+  ctx.strokeStyle = "#000"; ctx.lineWidth = 2; ctx.strokeRect(sx(-BOUND.x), sy(-BOUND.z), BOUND.x * 2 * view.s, BOUND.z * 2 * view.s);
+  // scale bar
+  ctx.fillStyle = "#fff"; ctx.font = "12px system-ui"; const L = 100 / SCALE * view.s;
+  ctx.fillRect(16, H - 22, L, 3); ctx.fillText("100 m", 16, H - 28);
+}
+function handle(p, col, r, txt) {
+  ctx.beginPath(); ctx.arc(sx(p[0]), sy(p[1]), r, 0, 7); ctx.fillStyle = col; ctx.fill(); ctx.strokeStyle = "#000"; ctx.lineWidth = 1.5; ctx.stroke();
+  if (txt && view.s > 2.2) { ctx.fillStyle = "#000"; ctx.font = "bold 9px system-ui"; ctx.textAlign = "center"; ctx.textBaseline = "middle"; ctx.fillText(txt, sx(p[0]), sy(p[1]) + 0.5); ctx.textAlign = "start"; ctx.textBaseline = "alphabetic"; }
+}
+function arrow(a, b) {
+  const x0 = sx(a[0]), y0 = sy(a[1]), x1 = sx(b[0]), y1 = sy(b[1]), ang = Math.atan2(y1 - y0, x1 - x0);
+  ctx.strokeStyle = "#3ddc6b"; ctx.fillStyle = "#3ddc6b"; ctx.lineWidth = 3;
+  ctx.beginPath(); ctx.moveTo(x0, y0); ctx.lineTo(x1, y1); ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(x1 + Math.cos(ang) * 8, y1 + Math.sin(ang) * 8); ctx.lineTo(x1 + Math.cos(ang + 2.5) * 9, y1 + Math.sin(ang + 2.5) * 9); ctx.lineTo(x1 + Math.cos(ang - 2.5) * 9, y1 + Math.sin(ang - 2.5) * 9); ctx.fill();
+}
+function padIcon(p, t) {
+  const L = 3 / SCALE, Wd = 2.5 / SCALE, nx = t[1], nz = -t[0];
+  const q = [[-Wd, -L], [Wd, -L], [Wd, L], [-Wd, L]].map(([l, f]) => [p[0] + nx * l + t[0] * f, p[1] + nz * l + t[1] * f]);
+  pathLine(q, true); ctx.fillStyle = "#ff9a1f"; ctx.fill(); ctx.strokeStyle = "#fff2a8"; ctx.lineWidth = 1.5; ctx.stroke();
+}
+function standIcon(s) {
+  const ac = standAcross(s), al = [ac[1], -ac[0]], half = 23 / SCALE, depth = 14 / SCALE;
+  const q = [[-half, 0], [half, 0], [half, depth], [-half, depth]].map(([a, d]) => [s[0] + al[0] * a + ac[0] * d, s[1] + al[1] * a + ac[1] * d]);
+  pathLine(q, true); ctx.fillStyle = "#8f96a3"; ctx.fill();
+  const roof = [[-half - 0.4, depth * 0.45], [half + 0.4, depth * 0.45], [half + 0.4, depth], [-half - 0.4, depth]].map(([a, d]) => [s[0] + al[0] * a + ac[0] * d, s[1] + al[1] * a + ac[1] * d]);
+  pathLine(roof, true); ctx.fillStyle = "#d63a3a"; ctx.fill();
+  pathLine(q, true); ctx.strokeStyle = "#000"; ctx.lineWidth = 1; ctx.stroke();
+}
+function objIcon(k, p) {
+  const o = OBJ[k]; if (!o) return; const x = sx(p[0]), y = sy(p[1]), r = Math.max(3, o.r * view.s);
+  ctx.lineWidth = 1; ctx.strokeStyle = "rgba(0,0,0,0.55)";
+  if (k === "pine") { ctx.beginPath(); ctx.moveTo(x, y - r * 1.2); ctx.lineTo(x + r, y + r * 0.8); ctx.lineTo(x - r, y + r * 0.8); ctx.closePath(); ctx.fillStyle = o.color; ctx.fill(); ctx.stroke(); return; }
+  if (k === "cactus") { ctx.fillStyle = o.color; ctx.fillRect(x - r * 0.35, y - r * 1.3, r * 0.7, r * 2.6); ctx.fillRect(x - r * 1.1, y - r * 0.4, r * 2.2, r * 0.6); return; }
+  if (k === "snowman") { ctx.fillStyle = "#fff"; ctx.beginPath(); ctx.arc(x, y + r * 0.4, r, 0, 7); ctx.fill(); ctx.stroke(); ctx.beginPath(); ctx.arc(x, y - r * 0.9, r * 0.7, 0, 7); ctx.fill(); ctx.stroke(); return; }
+  if (k === "flowers") { ["#ffeb3b", "#e91e63", "#fff", "#ab47bc"].forEach((c, i) => { ctx.beginPath(); ctx.arc(x + Math.cos(i * 1.6) * r, y + Math.sin(i * 1.6) * r, Math.max(1.5, r * 0.45), 0, 7); ctx.fillStyle = c; ctx.fill(); }); return; }
+  if (k === "palm") { ctx.strokeStyle = o.color; ctx.lineWidth = Math.max(1.5, r * 0.35); for (let i = 0; i < 5; i++) { const a = i * 1.256; ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(x + Math.cos(a) * r * 1.4, y + Math.sin(a) * r * 1.4); ctx.stroke(); } ctx.beginPath(); ctx.arc(x, y, r * 0.3, 0, 7); ctx.fillStyle = "#8b6a43"; ctx.fill(); return; }
+  ctx.beginPath(); ctx.arc(x, y, r, 0, 7); ctx.fillStyle = o.color; ctx.fill(); ctx.stroke();
+  if (k === "tree") { ctx.beginPath(); ctx.arc(x - r * 0.3, y - r * 0.3, r * 0.35, 0, 7); ctx.fillStyle = "rgba(255,255,255,0.18)"; ctx.fill(); }
+}
+
+// ---------------------------------------------------------------- hit testing
+function pick(x, z, kinds) {
+  const R = 9 / view.s; let best = null, bd = R;
+  const test = (p, info) => { const d = Math.hypot(p[0] - x, p[1] - z); if (d < bd) { bd = d; best = { ...info, p }; } };
+  if (kinds.includes("road")) T.points.forEach((p, i) => test(p, { kind: "road", i }));
+  if (kinds.includes("river")) T.rivers.forEach((rp, ri) => rp.forEach((p, i) => test(p, { kind: "river", ri, i })));
+  if (kinds.includes("lake")) T.lakes.forEach((l, i) => { test([l[0] + l[2], l[1]], { kind: "lakeEdge", i }); test([l[0], l[1]], { kind: "lake", i }); });
+  if (kinds.includes("pad")) T.pads.forEach((f, i) => { const s = samples[Math.floor(f * samples.length) % samples.length]; if (s) test(s, { kind: "pad", i }); });
+  if (kinds.includes("stand")) T.stands.forEach((s, i) => { const ac = standAcross(s); test([s[0] + ac[0] * 2.5, s[1] + ac[1] * 2.5], { kind: "stand", i }); test(s, { kind: "stand", i }); });
+  if (kinds.includes("obj")) for (const k in T.objects) T.objects[k].forEach((p, i) => { const R2 = Math.max(R, OBJ[k] ? OBJ[k].r : 1); const d = Math.hypot(p[0] - x, p[1] - z); if (d < Math.max(bd, R2) && d < R2 + R) { bd = d; best = { kind: "obj", k, i, p }; } });
+  return best;
+}
+function removeHit(h) {
+  if (!h) return false;
+  if (h.kind === "road") { if (T.points.length <= 4) { toast("A track needs at least 4 road points"); return false; } T.points.splice(h.i, 1); }
+  else if (h.kind === "river") { T.rivers[h.ri].splice(h.i, 1); if (T.rivers[h.ri].length < 2) { T.rivers.splice(h.ri, 1); curRiver = Math.max(0, T.rivers.length - 1); } }
+  else if (h.kind === "lake" || h.kind === "lakeEdge") T.lakes.splice(h.i, 1);
+  else if (h.kind === "pad") T.pads.splice(h.i, 1);
+  else if (h.kind === "stand") T.stands.splice(h.i, 1);
+  else if (h.kind === "obj") { T.objects[h.k].splice(h.i, 1); if (!T.objects[h.k].length) delete T.objects[h.k]; }
+  return true;
+}
+const onRoad = (x, z, extra = 0) => samples.length && nearestSample(x, z).dist < halfW() + extra;
+function kindsFor(t) { return t === "road" ? ["road"] : t === "river" ? ["river"] : t === "lake" ? ["lake"] : t === "pad" ? ["pad"] : t === "stand" ? ["stand"] : t === "erase" ? ["road", "river", "lake", "pad", "stand", "obj"] : ["obj"]; }
+
+// ---------------------------------------------------------------- mouse
+cv.addEventListener("contextmenu", e => e.preventDefault());
+cv.addEventListener("mousedown", e => {
+  const x = wx(e.offsetX), z = wz(e.offsetY);
+  if (e.button === 1 || e.button === 2) {
+    if (e.button === 2) { const h = pick(x, z, kindsFor(tool)); if (h) { snapshot(); if (removeHit(h)) { hover = null; changed(); } else undoStack.pop(); return; } }
+    drag = { pan: true, sx: e.offsetX, sy: e.offsetY, cx: view.cx, cz: view.cz }; return;
+  }
+  if (e.button !== 0) return;
+  const p = clampB([r1(x), r1(z)]);
+  if (tool === "erase") { const h = pick(x, z, kindsFor("erase")); if (h) { snapshot(); if (removeHit(h)) { hover = null; changed(); } else undoStack.pop(); } return; }
+  const h = pick(x, z, kindsFor(tool));
+  if (h && h.kind !== "pad") { snapshot(); drag = { hit: h }; return; }
+  snapshot();
+  switch (tool) {
+    case "road": {
+      // On the road: insert a point into that stretch; otherwise add after the last point.
+      const n = nearestSample(x, z);
+      if (n.idx >= 0 && n.dist < halfW() + 2) T.points.splice(Math.floor(n.idx / SAMPLES) + 1, 0, p);
+      else T.points.push(p);
+      drag = { hit: { kind: "road", i: n.idx >= 0 && n.dist < halfW() + 2 ? Math.floor(n.idx / SAMPLES) + 1 : T.points.length - 1 } };
+      break;
+    }
+    case "pad": {
+      const n = nearestSample(x, z);
+      if (n.idx < 0 || n.dist > halfW() + 2) { toast("Click on the road to place a boost pad"); undoStack.pop(); return; }
+      T.pads.push(Math.round(n.idx / samples.length * 1000) / 1000); T.pads.sort((a, b) => a - b);
+      break;
+    }
+    case "stand":
+      if (onRoad(x, z, WALL_GAP / SCALE + 1)) { toast("Put the grandstand beside the road, not on it"); undoStack.pop(); return; }
+      T.stands.push(p); break;
+    case "river":
+      if (!T.rivers[curRiver]) { T.rivers.push([]); curRiver = T.rivers.length - 1; }
+      T.rivers[curRiver].push(p); drag = { hit: { kind: "river", ri: curRiver, i: T.rivers[curRiver].length - 1 } }; break;
+    case "lake":
+      T.lakes.push([p[0], p[1], 10]); drag = { hit: { kind: "lakeEdge", i: T.lakes.length - 1 } }; break;
+    default:
+      if (OBJ[tool]) {
+        if (onRoad(x, z, 1)) { toast("Objects can't go on the road"); undoStack.pop(); return; }
+        (T.objects[tool] = T.objects[tool] || []).push(p);
+        if (e.shiftKey) drag = { paint: true, last: p };
+      }
+  }
+  changed();
+});
+cv.addEventListener("mousemove", e => {
+  const x = wx(e.offsetX), z = wz(e.offsetY); mouse = { x, z };
+  if (drag && drag.pan) { view.cx = drag.cx - (e.offsetX - drag.sx) / view.s; view.cz = drag.cz - (e.offsetY - drag.sy) / view.s; draw(); return; }
+  if (drag && drag.paint) {
+    if (Math.hypot(x - drag.last[0], z - drag.last[1]) > Math.max(3, OBJ[tool].r * 2.2) && !onRoad(x, z, 1)) {
+      const p = clampB([r1(x), r1(z)]); T.objects[tool].push(p); drag.last = p; changed();
+    }
+    return;
+  }
+  if (drag && drag.hit) {
+    const h = drag.hit, p = clampB([r1(x), r1(z)]);
+    if (h.kind === "road") T.points[h.i] = p;
+    else if (h.kind === "river") T.rivers[h.ri][h.i] = p;
+    else if (h.kind === "lake") { T.lakes[h.i][0] = p[0]; T.lakes[h.i][1] = p[1]; }
+    else if (h.kind === "lakeEdge") { const l = T.lakes[h.i]; l[2] = Math.max(3, Math.min(60, r1(Math.hypot(x - l[0], z - l[1])))); }
+    else if (h.kind === "stand") T.stands[h.i] = p;
+    else if (h.kind === "obj") T.objects[h.k][h.i] = p;
+    changed(); return;
+  }
+  const nh = pick(x, z, kindsFor(tool));
+  if (JSON.stringify(nh) !== JSON.stringify(hover)) { hover = nh; draw(); }
+  updateInfo();
+});
+window.addEventListener("mouseup", () => { if (drag && !drag.pan && !drag.paint && drag.hit && drag.hit.kind === "stand" && onRoad(...T.stands[drag.hit.i], WALL_GAP / SCALE + 1)) toast("That grandstand is on the road: move it off"); drag = null; });
+cv.addEventListener("wheel", e => {
+  e.preventDefault();
+  const x = wx(e.offsetX), z = wz(e.offsetY), f = Math.exp(-e.deltaY * 0.0015);
+  view.s = Math.max(1, Math.min(40, view.s * f));
+  view.cx = x - (e.offsetX - cv.width / devicePixelRatio / 2) / view.s; view.cz = z - (e.offsetY - cv.height / devicePixelRatio / 2) / view.s;
+  draw();
+}, { passive: false });
+
+// ---------------------------------------------------------------- UI
+const $ = id => document.getElementById(id);
+function buildTools() {
+  const box = $("tools"); box.innerHTML = "";
+  for (const t of TOOLS) {
+    const b = document.createElement("button"); b.className = "tool" + (t.id === tool ? " on" : "");
+    const sw = document.createElement("span"); sw.className = "sw"; sw.style.background = t.color; b.appendChild(sw);
+    b.appendChild(document.createTextNode(t.label));
+    if (t.key) { const k = document.createElement("kbd"); k.textContent = t.key; b.appendChild(k); }
+    b.addEventListener("click", () => setTool(t.id)); box.appendChild(b);
+  }
+  $("hint").textContent = TOOLS.find(t => t.id === tool).hint;
+}
+function setTool(id) { tool = id; hover = null; buildTools(); draw(); }
+function syncInputs() {
+  $("name").value = T.name; $("theme").value = T.theme; $("width").value = T.width; $("amount").value = T.amount; $("frozen").checked = !!T.frozen;
+  $("widthV").textContent = T.width; $("amountV").textContent = amountText(T.amount);
+}
+const amountText = a => a == 0 ? "none (only what you place)" : a < 0.75 ? "a little" : a <= 1.25 ? "normal" : "lots";
+$("name").addEventListener("input", e => { T.name = e.target.value; changed(); });
+$("theme").addEventListener("change", e => { snapshot(); T.theme = e.target.value; T.frozen = T.theme === "snow"; changed(true); });
+$("width").addEventListener("input", e => { T.width = +e.target.value; $("widthV").textContent = T.width; changed(); });
+$("width").addEventListener("change", () => snapshot());
+$("amount").addEventListener("input", e => { T.amount = +e.target.value; $("amountV").textContent = amountText(T.amount); changed(); });
+$("frozen").addEventListener("change", e => { snapshot(); T.frozen = e.target.checked; changed(); });
+$("bNewRiver").addEventListener("click", () => { snapshot(); T.rivers.push([]); curRiver = T.rivers.length - 1; setTool("river"); toast("Click to draw the new river"); });
+$("bReverse").addEventListener("click", () => { snapshot(); const p0 = T.points[0]; T.points = [p0, ...T.points.slice(1).reverse()]; T.pads = T.pads.map(f => r1(((1 - f) % 1) * 1000) / 1000); changed(); toast("Race direction reversed"); });
+$("bUndo").addEventListener("click", undo); $("bRedo").addEventListener("click", redo);
+$("bClearObj").addEventListener("click", () => { if (!Object.keys(T.objects).length) return; snapshot(); T.objects = {}; changed(); });
+$("bFit").addEventListener("click", fit);
+$("bNew").addEventListener("click", () => { snapshot(); T = blankTrack(); curRiver = 0; changed(true); });
+$("tpl").addEventListener("change", e => { if (!e.target.value) return; snapshot(); T = fromTemplate(e.target.value); curRiver = 0; changed(true); e.target.value = ""; });
+for (const k of ["", ...Object.keys(TEMPLATES)]) { const o = document.createElement("option"); o.value = k; o.textContent = k || "Choose…"; $("tpl").appendChild(o); }
+$("bOpen").addEventListener("click", () => $("fileIn").click());
+$("fileIn").addEventListener("change", async e => {
+  const f = e.target.files[0]; if (!f) return;
+  try { const j = JSON.parse(await f.text()); snapshot(); T = normalize(j, f.name.replace(/\.json$/i, "")); curRiver = 0; changed(true); toast("Opened " + f.name); }
+  catch (err) { toast("Couldn't read that file: " + err.message); }
+  e.target.value = "";
+});
+$("bSave").addEventListener("click", save);
+window.addEventListener("keydown", e => {
+  if (e.target.tagName === "INPUT" && e.target.type === "text") return;
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z") { e.preventDefault(); e.shiftKey ? redo() : undo(); return; }
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "y") { e.preventDefault(); redo(); return; }
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") { e.preventDefault(); save(); return; }
+  const t = TOOLS.find(t => t.key && t.key.toLowerCase() === e.key.toLowerCase()); if (t) setTool(t.id);
+  if (e.key === "Delete" && hover) { snapshot(); removeHit(hover); hover = null; changed(); }
+});
+function toast(msg) { const t = $("toast"); t.textContent = msg; t.style.display = "block"; clearTimeout(toast.h); toast.h = setTimeout(() => t.style.display = "none", 2400); }
+function updateInfo() {
+  const L = lapLength(), nObj = Object.values(T.objects).reduce((a, b) => a + b.length, 0);
+  $("stats").innerHTML = `Lap: <b>${Math.round(L)} m</b> (about ${Math.round(L / 22)} s a lap, 3 laps ≈ ${Math.round(L * 3 / 22 / 6) / 10} min)<br>` +
+    `Road points: ${T.points.length} · boost pads: ${T.pads.length} · stands: ${T.stands.length || "auto"}<br>` +
+    `Rivers: ${T.rivers.filter(r => r.length >= 2).length} · lakes: ${T.lakes.length} · placed objects: ${nObj}<br>` +
+    `<span class="small">Cursor: ${r1(mouse.x || 0)}, ${r1(mouse.z || 0)}</span>`;
+  const w = [];
+  if (selfTouch()) w.push("The road crosses or touches itself at the red circle. Pull those parts apart or laps won't count right.");
+  if (T.points.some(p => Math.abs(p[0]) > BOUND.x - 8 || Math.abs(p[1]) > BOUND.z - 8)) w.push("Some road is very close to the edge of the world.");
+  if (T.stands.some(s => onRoad(s[0], s[1], WALL_GAP / SCALE + 1))) w.push("A grandstand is on the road.");
+  if (!T.pads.length) w.push("No boost pads (that's fine, just a tip).");
+  $("warn").textContent = w.join(" ");
+}
+
+// ---------------------------------------------------------------- file format
+function normalize(j, fallback) {
+  const v2 = a => Array.isArray(a) ? a.filter(p => Array.isArray(p) && p.length >= 2).map(p => [+p[0], +p[1]]) : [];
+  const t = {
+    name: String(j.name || fallback || "My track").slice(0, 24), theme: THEMES[j.theme] ? j.theme : "grass",
+    width: Math.max(10, Math.min(24, +j.width || 15)), amount: j.amount === undefined ? 1 : Math.max(0, Math.min(2, +j.amount)),
+    frozen: j.frozen === undefined ? j.theme === "snow" : !!j.frozen,
+    points: v2(j.points), pads: (j.pads || []).map(Number).filter(f => f >= 0 && f < 1),
+    rivers: (j.rivers || []).map(v2).filter(r => r.length >= 2), lakes: (j.lakes || []).filter(l => Array.isArray(l) && l.length >= 3).map(l => [+l[0], +l[1], +l[2]]),
+    stands: v2(j.stands), objects: {},
+  };
+  if (j.objects) for (const k in j.objects) if (OBJ[k]) t.objects[k] = v2(j.objects[k]);
+  if (t.points.length < 4) throw new Error("it has fewer than 4 road points");
+  return t;
+}
+function exportJSON() {
+  const out = {
+    format: "phone-racer-track-1", name: T.name || "My track", theme: T.theme, width: T.width, amount: T.amount, frozen: !!T.frozen,
+    points: T.points, pads: T.pads, rivers: T.rivers.filter(r => r.length >= 2), lakes: T.lakes, stands: T.stands, objects: T.objects,
+  };
+  // One point per line keeps the file readable.
+  return JSON.stringify(out, null, 1).replace(/\[\s+(-?[\d.]+),\s+(-?[\d.]+)\s+\]/g, "[$1,$2]").replace(/\[\s+(-?[\d.]+),\s+(-?[\d.]+),\s+(-?[\d.]+)\s+\]/g, "[$1,$2,$3]");
+}
+const fileName = () => ((T.name || "my_track").toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_|_$/g, "") || "my_track") + ".json";
+async function save() {
+  if (T.points.length < 4) { toast("A track needs at least 4 road points"); return; }
+  const text = exportJSON();
+  if (window.showSaveFilePicker) {
+    try {
+      const h = await window.showSaveFilePicker({ suggestedName: fileName(), id: "phoneracer-tracks", types: [{ description: "Phone Racer track", accept: { "application/json": [".json"] } }] });
+      const w = await h.createWritable(); await w.write(text); await w.close();
+      toast("Saved " + h.name + ". In the game lobby press T to find it."); return;
+    } catch (err) { if (err.name === "AbortError") return; }
+  }
+  const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([text], { type: "application/json" })); a.download = fileName(); a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+  toast("Downloaded " + fileName() + ". Move it into PhoneRacer\\Game\\custom_tracks");
+}
+
+// ---------------------------------------------------------------- start
+try { const saved = localStorage.getItem("phoneRacerTrack"); if (saved) T = normalize(JSON.parse(saved)); } catch (e) { T = blankTrack(); }
+buildTools(); syncInputs(); resample(); window.addEventListener("resize", () => { resize(); }); resize(); fit(); updateInfo();
+</script>
+</body>
+</html>
