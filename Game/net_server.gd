@@ -91,7 +91,7 @@ func _handle(msg: String, ip: String, port: int, now: int) -> void:
 				players[id] = {
 					"ip": ip, "port": port, "slot": slot, "name": parts[6].left(16), "color": _free_color(slot),
 					"seq": seq, "last_ms": now, "steer": 0.0, "gas": 0.0, "brake": 0.0,
-					"count": 0, "rate": 0,
+					"count": 0, "rate": 0, "buttons": 0,
 				}
 				print("Player joined: ", parts[6], " from ", ip)
 				player_joined.emit(id, slot, players[id].name)
@@ -113,6 +113,8 @@ func _handle(msg: String, ip: String, port: int, now: int) -> void:
 			p.name = parts[6].strip_edges().left(16)
 			if p.name == "":
 				p.name = "Player %d" % (p.slot + 1)
+			# Buttons bitmask: 1 = NITRO, 2 = ITEM (sent by app versions with those buttons).
+			p.buttons = parts[8].to_int() if parts.size() >= 9 else 0
 			# Colour wish from the phone's garage screen: granted if nobody else has it.
 			if parts.size() >= 8:
 				var want := parts[7].to_int()
@@ -178,9 +180,45 @@ func _pc_name() -> String:
 
 
 ## Private LAN IPv4 addresses of this PC, for showing on screen.
+const _VIRTUAL := ["vethernet", "virtualbox", "vmware", "hyper-v", "wsl", "docker", "loopback", "bluetooth",
+	"tailscale", "zerotier", "hamachi", "radmin", "npcap", "tap-", "tun", "vpn", "wireguard", "openvpn", "virtual"]
+
+
+static func _is_private(a: String) -> bool:
+	if a.begins_with("192.168.") or a.begins_with("10."):
+		return true
+	var p := a.split(".")
+	return a.begins_with("172.") and p.size() == 4 and int(p[1]) >= 16 and int(p[1]) <= 31
+
+
+## Private IPv4 addresses, best guess first: Wi-Fi, then Ethernet, then the rest.
+## Virtual adapters (WSL, Hyper-V, VirtualBox, VPNs) go last, since phones can't reach them.
 static func lan_addresses() -> PackedStringArray:
+	var scored: Array = []
+	for iface in IP.get_local_interfaces():
+		var label := (str(iface.get("friendly", "")) + " " + str(iface.get("name", ""))).to_lower()
+		var score := 2
+		if "wi-fi" in label or "wifi" in label or "wlan" in label or "wireless" in label or label.strip_edges().begins_with("wl"):
+			score = 0
+		elif "ethernet" in label or label.strip_edges().begins_with("en") or label.strip_edges().begins_with("eth"):
+			score = 1
+		for v in _VIRTUAL:
+			if v in label:
+				score = 9
+		if "vethernet" in label:
+			score = 9
+		for a in iface.get("addresses", []):
+			var ip := str(a)
+			if _is_private(ip):
+				# Phone hotspots and home routers are almost always 192.168.x / 10.x.
+				scored.append([score * 10 + (0 if ip.begins_with("192.168.") else 1), ip])
+	scored.sort_custom(func(x, y): return x[0] < y[0])
 	var out := PackedStringArray()
-	for a in IP.get_local_addresses():
-		if a.begins_with("192.168.") or a.begins_with("10.") or (a.begins_with("172.") and a.split(".").size() == 4 and int(a.split(".")[1]) >= 16 and int(a.split(".")[1]) <= 31):
-			out.append(a)
+	for e in scored:
+		if not out.has(e[1]):
+			out.append(e[1])
+	if out.is_empty():
+		for a in IP.get_local_addresses():
+			if _is_private(a):
+				out.append(a)
 	return out

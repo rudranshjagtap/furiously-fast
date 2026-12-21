@@ -39,8 +39,24 @@ On the PC: **ENTER** start race (or every phone holds GAS + BRAKE for 1.5 s), **
 
 Racing:
 - Tilt to steer, right half = gas, left half = brake.
-- **Drift**: hold GAS + BRAKE while turning at speed. Blue sparks = small boost ready,
-  orange sparks = big boost. Let go of BRAKE to fire it.
+- **Drift**: press BRAKE while turning at speed and keep it held. The **NITRO** meter fills in
+  proportion to how far you drift (about 120 m of drifting fills it). Tap the round **NITRO**
+  button (top right on the phone) to burn the whole meter for a speed burst.
+  Every turn has a **drift zone** (blue dashed lines, about 18 m before and after the bend;
+  zones close together are joined). Inside it the lightest tilt with BRAKE starts a drift.
+  The drift angle follows your tilt in 5 steps per side. When you let go of BRAKE the car
+  keeps its momentum and settles straight by itself, so only a small counter-tilt is needed.
+- **Power-ups**: drive through the glowing **?** crates for a random one. Players further back
+  get the stronger ones: Turbo Can (speed burst), Oil Slick (spins cars), Dart (fired at the
+  car ahead), Shield (blocks the next hit), Shockwave (every car ahead wobbles).
+- **Track pickups** lie on the road at 5 spots per track; you can see which one it is:
+  Barrel (explodes and throws the car up), Banana (the car spins), Marbles (no grip, the car
+  slides into the next corner) and Tire (rolled, the car it hits pulls to one side for 3 s).
+- Everything you use goes **forward, at the car one place ahead of you**: thrown items land
+  on the road just in front of that car. Leading with nobody ahead? It lands 45 m ahead of
+  you, so watch out.
+- Tap **ITEM** (top left on the phone) to use what you hold. You can hold one at a time.
+  Keyboard test kart: N = nitro, I = item.
 - Orange arrow pads on the road give a boost. Grass slows you down. Hitting the barriers or
   other karts slows you and buzzes your phone.
 - The phone shows your lap and position, and buzzes on each lap and at the finish.

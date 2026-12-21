@@ -6,7 +6,10 @@ const NetServer := preload("res://net_server.gd")
 const Kart := preload("res://kart.gd")
 const Track := preload("res://track.gd")
 const Tracks := preload("res://tracks.gd")
+const Items := preload("res://items.gd")
 const AppServer := preload("res://app_server.gd")
+const SpeedLines := preload("res://speed_lines.gd")
+const MiniMap := preload("res://minimap.gd")
 const QR := preload("res://qr.gd")
 
 const LAPS := 3
@@ -34,6 +37,8 @@ var karts := {}  # player id -> kart
 var cam: Camera3D
 var world_env: Environment
 var track_list: Array = Tracks.all()
+var items: Node3D
+var _prev_buttons := {}   # id -> buttons bitmask last frame (to react to presses only)
 const SKIES := {
 	"trees": [Color("8fc6ff"), Color("b9dcff")],
 	"desert": [Color("f3c98b"), Color("f0d6ad")],
@@ -89,6 +94,8 @@ func _unhandled_input(event: InputEvent) -> void:
 			KEY_T:
 				if state == State.LOBBY:
 					_pick_track(track_i + 1)
+			KEY_Q:
+				app_server.ip_choice += 1
 			KEY_ESCAPE:
 				if state != State.LOBBY:
 					_to_lobby()
@@ -104,6 +111,11 @@ func _load_track(i: int) -> void:
 	track = Track.new()
 	track.build(track_list[i])
 	add_child(track)
+	if items:
+		items.queue_free()
+	items = Items.new()
+	add_child(items)
+	items.setup(self, track)
 	var sky: Array = SKIES.get(track_list[i].scenery, SKIES.trees)
 	if world_env:
 		world_env.background_color = sky[0]
@@ -123,12 +135,20 @@ func _place_on_grid() -> void:
 		k.boost_time = 0.0
 		k.lap = 0
 		k.finished = false
+		k.item = ""
+		k.nitro = 0.0
+		k.nitro_time = 0.0
+		k.shield_time = 0.0
+		k.spin_time = 0.0
+		k.slide_time = 0.0
+		k.pull_time = 0.0
 		k.idx = track.locate(k.position).idx
 		k.progress = k.idx - track.count()  # just behind the line = slightly negative
 
 
 func _start_countdown() -> void:
 	state = State.COUNTDOWN
+	items.clear_all()
 	_place_on_grid()
 	for k in karts.values():
 		k.frozen = true
@@ -142,6 +162,7 @@ func _start_countdown() -> void:
 
 func _to_lobby() -> void:
 	state = State.LOBBY
+	items.clear_all()
 	_place_on_grid()
 	for k in karts.values():
 		k.frozen = false
@@ -178,6 +199,8 @@ func _physics_process(delta: float) -> void:
 			if all_done or (first_finish_ms > 0 and now - first_finish_ms > FINISH_GRACE_MS):
 				state = State.RESULTS
 				_play("finish")
+	if state != State.COUNTDOWN:
+		items.update(delta, karts.values().filter(func(k): return k.visible))
 	_track_progress()
 	_collisions()
 	_update_camera(delta)
@@ -211,6 +234,7 @@ func _apply_inputs() -> void:
 			karts[id].steer = p.steer
 			karts[id].gas = p.gas
 			karts[id].brake = p.brake
+			_buttons(karts[id], int(p.get("buttons", 0)))
 			karts[id].set_look(p.name, NetServer.COLORS[p.color])
 			if views.has(id):
 				views[id].label.add_theme_color_override("font_color", NetServer.COLORS[p.color].lightened(0.3))
@@ -227,7 +251,21 @@ func _apply_inputs() -> void:
 	var k = karts[KEYBOARD_ID]
 	k.steer = float(r) - float(l)
 	k.gas = float(u or (sh and d))
-	k.brake = float(d or sh)  # Up + Shift = drift
+	k.brake = float(d or sh)  # Down (or Shift) while turning = drift
+	_buttons(k, (1 if Input.is_physical_key_pressed(KEY_N) else 0) | (2 if Input.is_physical_key_pressed(KEY_I) else 0))
+
+
+## NITRO (bit 1) and ITEM (bit 2) act once per press.
+func _buttons(k, b: int) -> void:
+	var prev: int = _prev_buttons.get(k.id, 0)
+	var pressed := b & ~prev
+	_prev_buttons[k.id] = b
+	if state != State.RACE and state != State.LOBBY:
+		return
+	if pressed & 1:
+		k.use_nitro()
+	if pressed & 2:
+		items.use(k)
 
 
 # ---------------------------------------------------------------- karts
@@ -268,6 +306,7 @@ func _track_progress() -> void:
 		var loc: Dictionary = track.locate(k.position)
 		var prev_idx: int = k.idx
 		k.idx = loc.idx
+		k.in_drift_zone = track.in_drift_zone(k.idx)
 		var lat: float = loc.lateral
 		k.on_road = absf(lat) <= track.half_w + 1.3
 		# Barriers
@@ -322,16 +361,33 @@ func _collisions() -> void:
 		for j in range(i + 1, list.size()):
 			var a = list[i]
 			var b = list[j]
-			var d: Vector3 = b.position - a.position
-			d.y = 0
-			var dist := d.length()
-			if dist < 3.6 and dist > 0.001:
-				var push := d / dist * (3.6 - dist) * 0.5
+			# Each car is two circles (front and rear half), so the hitbox hugs the car's shape.
+			if Vector2(b.position.x - a.position.x, b.position.z - a.position.z).length() > 6.0:
+				continue
+			var best := INF
+			var push_dir := Vector3.ZERO
+			for ca in _hit_circles(a):
+				for cb in _hit_circles(b):
+					var dd: Vector3 = cb - ca
+					dd.y = 0
+					var l := dd.length()
+					if l < best:
+						best = l
+						push_dir = dd
+			if best < CAR_R * 2.0 and best > 0.001:
+				var push := push_dir / best * (CAR_R * 2.0 - best) * 0.5
 				a.position -= push
 				b.position += push
 				if absf(a.speed - b.speed) > 4.0 or maxf(absf(a.speed), absf(b.speed)) > 12.0:
 					_hit(a, 0.85, 60)
 					_hit(b, 0.85, 60)
+
+
+const CAR_R := 0.95   # radius of each of a car's two hit circles (car is ~4.4 m x 1.9 m)
+
+func _hit_circles(k) -> Array:
+	var f: Vector3 = -k.global_transform.basis.z * 1.25
+	return [k.position + f, k.position - f]
 
 
 func standings() -> Array:
@@ -378,6 +434,14 @@ func _update_views(delta: float) -> void:
 				t = "%s  %s" % [_ordinal(finish_order.find(k) + 1), _time(k.finish_ms)]
 			else:
 				t = "%s   Lap %d/%d   %s" % [_ordinal(order.find(k) + 1), clampi(k.lap, 1, LAPS), LAPS, _time(Time.get_ticks_msec() - race_start_ms)]
+		if not finish_order.has(k):
+			t += "\n"
+			if k.item != "":
+				t += "ITEM: %s    " % Items.NAMES[k.item]
+			if k.shield_time > 0.0:
+				t += "SHIELD    "
+			if k.drifting:
+				t += "DRIFT %s%s" % ["#".repeat(k.drift_step), "-".repeat(k.DRIFT_STEPS - k.drift_step)]
 		views[id].label.text = t
 
 
@@ -393,6 +457,7 @@ func _make_view(id: int) -> void:
 	var c := Camera3D.new()
 	c.fov = 70
 	c.far = 1200
+	c.near = 0.25  # better depth precision: no flicker where road, bridge and water meet
 	vp.add_child(c)
 	c.current = true
 	var lbl := Label.new()
@@ -401,6 +466,13 @@ func _make_view(id: int) -> void:
 	lbl.add_theme_color_override("font_color", k.color.lightened(0.3))
 	lbl.add_theme_color_override("font_outline_color", Color.BLACK)
 	lbl.add_theme_constant_override("outline_size", 8)
+	var lines := SpeedLines.new()
+	lines.kart = k
+	box.add_child(lines)
+	var map := MiniMap.new()
+	map.main = self
+	map.kart = k
+	box.add_child(map)
 	box.add_child(lbl)
 	view_layer.add_child(box)
 	views[id] = {"box": box, "vp": vp, "cam": c, "label": lbl, "yaw": k.rotation.y}
@@ -417,7 +489,7 @@ func _chase(v: Dictionary, k, delta: float) -> void:
 	var cam: Camera3D = v.cam
 	cam.position = cam.position.lerp(want, clampf(delta * 8.0, 0.0, 1.0)) if delta < 0.5 else want
 	cam.look_at(k.position - back * 4.0 + Vector3(0, 1.2, 0), Vector3.UP)
-	cam.fov = lerpf(cam.fov, 70.0 + (10.0 if k.boost_time > 0.0 else 0.0), clampf(delta * 4.0, 0.0, 1.0))
+	cam.fov = lerpf(cam.fov, 70.0 + (10.0 if k.boost_time > 0.0 or k.nitro_time > 0.0 else 0.0), clampf(delta * 4.0, 0.0, 1.0))
 
 
 # ---------------------------------------------------------------- camera, sound
@@ -446,6 +518,7 @@ func _build_env() -> void:
 	cam = Camera3D.new()
 	cam.fov = 55
 	cam.far = 1600
+	cam.near = 2.0
 	# The high overview camera looks through ~600 m of air: give it its own fog-free sky.
 	cam.environment = e.duplicate()
 	cam.environment.fog_enabled = false
@@ -553,7 +626,7 @@ func _build_track_panel(layer: CanvasLayer) -> void:
 	bg.set_content_margin_all(12)
 	bg.set_corner_radius_all(10)
 	track_panel.add_theme_stylebox_override("panel", bg)
-	track_panel.position = Vector2(20, 60)
+	track_panel.position = Vector2(20, 130)  # below the player view labels
 	var vb := VBoxContainer.new()
 	vb.add_theme_constant_override("separation", 6)
 	track_panel.add_child(vb)
@@ -661,7 +734,7 @@ func _update_ui() -> void:
 				var p = net.players.get(k.id)
 				t += "P%d  %s%s\n" % [k.slot + 1, k.player_name, ("   %d packets/s" % p.rate) if p else ""]
 			big.text = "" if start_hold <= 0.0 else "%d" % ceili(1.5 - start_hold)
-			help.text = "Drive around to warm up.  Start: ENTER, or everyone holds GAS + BRAKE.   Drift: hold GAS + BRAKE while turning, let go to boost.   F11 fullscreen"
+			help.text = "Drive around to warm up.  Start: ENTER, or everyone holds GAS + BRAKE.   Drift = BRAKE while turning (fills NITRO).  ? crates = items.  Keys: arrows, N, I.  F11"
 		State.COUNTDOWN:
 			t = "%s  -  %d laps\n" % [tr_name, LAPS]
 			big.text = str(count_left)
@@ -696,12 +769,17 @@ func _update_qr() -> void:
 	var u: String = app_server.url()
 	if u != _qr_url:
 		_qr_url = u
-		if u == "":
+		if not app_server.listening:
+			qr_rect.texture = null
+			qr_label.text = "Download server off:\nport %d is used by another program" % app_server.PORT
+		elif u == "":
 			qr_rect.texture = null
 			qr_label.text = "Connect this PC to Wi-Fi"
 		else:
 			qr_rect.texture = ImageTexture.create_from_image(QR.make_image(u, 8))
 			qr_label.text = "Scan to get the app\n" + u
+			if app_server.addresses().size() > 1:
+				qr_label.text += "\nWrong address? Press Q"
 	var screen := get_viewport().get_visible_rect().size
 	qr_box.reset_size()
 	qr_box.position = screen - qr_box.size - Vector2(20, 80)
@@ -721,8 +799,10 @@ func _send_telemetry() -> void:
 			continue
 		var drift := 0
 		if k.drifting:
-			drift = 2 if k.drift_time >= k.DRIFT_LV2 else (1 if k.drift_time >= k.DRIFT_LV1 else 0)
-		net.send_to(k.id, "TEL|%d|%d|%d" % [roundi(k.speed * 7.0), 1 if k.boost_time > 0.0 else 0, drift])
+			drift = 3 if k.drift_time >= k.DRIFT_LV2 else (2 if k.drift_time >= k.DRIFT_LV1 else 1)
+		var boosting: bool = k.boost_time > 0.0 or k.nitro_time > 0.0
+		net.send_to(k.id, "TEL|%d|%d|%d|%d|%s|%d|%d" % [roundi(k.speed * 7.0), 1 if boosting else 0, drift,
+			roundi(k.nitro * 100.0), k.item, 1 if k.shield_time > 0.0 else 0, k.drift_step if k.drifting else 0])
 
 
 func _update_phone_status() -> void:

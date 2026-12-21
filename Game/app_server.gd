@@ -33,11 +33,18 @@ func find_apk() -> String:
 	return ""
 
 
+var ip_choice := 0  # Q in the lobby cycles through the PC's addresses
+
+
+func addresses() -> PackedStringArray:
+	return load("res://net_server.gd").lan_addresses()
+
+
 func url() -> String:
-	var ips: PackedStringArray = load("res://net_server.gd").lan_addresses()
+	var ips := addresses()
 	if ips.is_empty():
 		return ""
-	return "http://%s:%d/" % [ips[0], PORT]
+	return "http://%s:%d/" % [ips[ip_choice % ips.size()], PORT]
 
 
 func _process(_delta: float) -> void:

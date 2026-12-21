@@ -6,7 +6,7 @@ const SAMPLES_PER_SEGMENT := 24
 const WALL_GAP := 3.5  # grass between road edge and barrier
 const SCALE := 2.8  # layout points are multiplied by this (2x the first version)
 const GROUND := Vector2(820, 640)
-const ROAD_Y := 0.06  # road sits a little above the ground and the water
+const ROAD_Y := 0.14  # road sits clearly above the ground, water and bridge decks (no flicker)
 const CELL := 4.0     # grid used to keep scenery off the road and out of the river
 
 var def: Dictionary
@@ -28,6 +28,12 @@ var _amount := 1.0
 var _placed := {}        # kind -> Array of world positions placed in the track editor
 var _used_kinds := {}
 var _lakes: Array = []     # [centre (world), radius]
+## Drift zones: every turn plus DRIFT_LEAD metres before and after it. Inside, the lightest
+## tilt with BRAKE starts a drift. Zones closer than DRIFT_JOIN metres are joined into one.
+var drift_zone := PackedByteArray()
+const DRIFT_LEAD := 18.0
+const DRIFT_JOIN := 20.0
+const DRIFT_TURN_RADIUS := 70.0  # bends tighter than this count as turns
 
 
 func build(d: Dictionary) -> void:
@@ -45,6 +51,7 @@ func build(d: Dictionary) -> void:
 	_water(d)
 	_road(d.road)
 	_curbs()
+	_drift_zones()
 	_start_line()
 	_arch()
 	_traffic_light()
@@ -314,7 +321,7 @@ func _ground(d: Dictionary) -> void:
 	pm.size = GROUND
 	g.mesh = pm
 	g.material_override = _tex_mat(d.texture, Color.WHITE, 14.0)
-	g.position.y = -0.02
+	g.position.y = -0.08
 	add_child(g)
 	# A far ring of the same ground so the edge of the world isn't visible.
 	var far := MeshInstance3D.new()
@@ -322,7 +329,7 @@ func _ground(d: Dictionary) -> void:
 	fm.size = GROUND * 4.0
 	far.mesh = fm
 	far.material_override = _tex_mat(d.texture, Color(0.9, 0.9, 0.9), 14.0)
-	far.position.y = -0.2
+	far.position.y = -0.4
 	add_child(far)
 
 
@@ -362,14 +369,14 @@ func _water(d: Dictionary) -> void:
 		var c: Vector2 = lake[0] * SCALE
 		var r: float = lake[1] * SCALE
 		var bank := MeshInstance3D.new()
-		bank.mesh = _cyl(r + 4.0, r + 4.0, 0.02)
+		bank.mesh = _cyl(r + 4.0, r + 4.0, 0.01)
 		bank.material_override = _mat(bank_col)
 		bank.position = Vector3(c.x, 0.0, c.y)
 		add_child(bank)
 		var w := MeshInstance3D.new()
-		w.mesh = _cyl(r, r, 0.02)
+		w.mesh = _cyl(r, r, 0.01)
 		w.material_override = _water_mat
-		w.position = Vector3(c.x, 0.02, c.y)
+		w.position = Vector3(c.x, 0.0, c.y)
 		add_child(w)
 		_stamp(Vector3(c.x, 0, c.y), r + 6.0)
 		_lakes.append([Vector3(c.x, 0, c.y), r])  # roads over the lake get a bridge too
@@ -393,8 +400,8 @@ func _river(rp: Array, bank_col: Color) -> void:
 			line.append(Vector3(v.x, 0, v.y) * SCALE)
 	var last: Vector2 = rp[n - 1]
 	line.append(Vector3(last.x, 0, last.y) * SCALE)
-	_ribbon(line, river_half + 4.0, 0.0, bank_col)
-	var water := _ribbon(line, river_half, 0.02, Color.WHITE)
+	_ribbon(line, river_half + 4.0, -0.04, bank_col)
+	var water := _ribbon(line, river_half, 0.0, Color.WHITE)
 	water.material_override = _water_mat
 	for p in line:
 		_stamp(p, river_half + 6.0)
@@ -428,7 +435,7 @@ func _road(c: Color) -> void:
 	var road := _strip(-half_w, half_w, ROAD_Y, [Color.WHITE])
 	road.material_override = _tex_mat("res://textures/tex_asphalt.png", c.lightened(0.55), 8.0)
 	# dashed centre line
-	_strip(-0.25, 0.25, ROAD_Y + 0.01, [Color(1, 1, 1, 1), Color(0, 0, 0, 0), Color(0, 0, 0, 0)])
+	_strip(-0.25, 0.25, ROAD_Y + 0.03, [Color(1, 1, 1, 1), Color(0, 0, 0, 0), Color(0, 0, 0, 0)])
 	# the dash strip's gaps must be invisible: use alpha
 	var dash: MeshInstance3D = get_child(get_child_count() - 1)
 	var dm := _mat(Color.WHITE, true)
@@ -438,8 +445,86 @@ func _road(c: Color) -> void:
 
 func _curbs() -> void:
 	var red := Color("d63a3a")
-	_strip(half_w, half_w + 1.3, ROAD_Y + 0.02, [red, Color.WHITE])
-	_strip(-half_w - 1.3, -half_w, ROAD_Y + 0.02, [red, Color.WHITE])
+	_strip(half_w, half_w + 1.3, ROAD_Y + 0.04, [red, Color.WHITE])
+	_strip(-half_w - 1.3, -half_w, ROAD_Y + 0.04, [red, Color.WHITE])
+
+
+func _drift_zones() -> void:
+	var m := pts.size()
+	var seg := PackedFloat32Array()  # distance from sample i to i+1
+	seg.resize(m)
+	var total := 0.0
+	for i in m:
+		seg[i] = pts[i].distance_to(pts[(i + 1) % m])
+		total += seg[i]
+	var step := total / m
+	# 1) Where is the road turning? Heading change over ~8 m, as a curvature.
+	var w := maxi(1, roundi(4.0 / step))
+	var turn := PackedByteArray()
+	turn.resize(m)
+	for i in m:
+		var a := tans[(i - w + m) % m]
+		var b := tans[(i + w) % m]
+		var ang := absf(Vector2(a.x, a.z).angle_to(Vector2(b.x, b.z)))
+		turn[i] = 1 if ang / (2.0 * w * step) > 1.0 / DRIFT_TURN_RADIUS else 0
+	# 2) Grow every turn by DRIFT_LEAD metres each way.
+	var grow := maxi(1, roundi(DRIFT_LEAD / step))
+	drift_zone.resize(m)
+	drift_zone.fill(0)
+	for i in m:
+		if turn[i] == 1:
+			for k in range(-grow, grow + 1):
+				drift_zone[(i + k + m) % m] = 1
+	# 3) Join zones with short gaps between them.
+	var gap := roundi(DRIFT_JOIN / step)
+	var start := -1
+	for i in m:
+		if drift_zone[i] == 1 and drift_zone[(i + 1) % m] == 0:
+			start = i
+			break
+	if start >= 0:
+		var run := 0
+		for c in m:
+			var j := (start + 1 + c) % m
+			if drift_zone[j] == 0:
+				run += 1
+			else:
+				if run > 0 and run <= gap:
+					for k in run:
+						drift_zone[(j - 1 - k + m) % m] = 1
+				run = 0
+	# 4) Paint them: blue dashed lane markings just inside both road edges.
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	st.set_normal(Vector3.UP)
+	var y := Vector3(0, ROAD_Y + 0.03, 0)
+	var blue := Color(0.25, 0.75, 1.0, 1.0)
+	for i in m:
+		var j := (i + 1) % m
+		if drift_zone[i] == 0 or drift_zone[j] == 0 or (i / 3) % 2 == 1:
+			continue
+		for side: float in [1.0, -1.0]:
+			var a := (half_w - 2.1) * side
+			var b := (half_w - 0.4) * side
+			var qa := pts[i] + nors[i] * a + y
+			var qb := pts[i] + nors[i] * b + y
+			var ra := pts[j] + nors[j] * a + y
+			var rb := pts[j] + nors[j] * b + y
+			for v in [qa, ra, qb, qb, ra, rb]:
+				st.set_color(blue)
+				st.add_vertex(v)
+	var mi := MeshInstance3D.new()
+	mi.mesh = st.commit()
+	var mat := StandardMaterial3D.new()
+	mat.vertex_color_use_as_albedo = true
+	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+	mi.material_override = mat
+	add_child(mi)
+
+
+func in_drift_zone(idx: int) -> bool:
+	return drift_zone.size() > idx and drift_zone[idx] == 1
 
 
 func _start_line() -> void:
@@ -453,7 +538,7 @@ func _start_line() -> void:
 			st.set_color(Color.WHITE if (k + row) % 2 == 0 else Color.BLACK)
 			var l0 := -half_w + k * cw
 			var f0 := row * 1.0 - 1.0
-			var o := pts[0] + Vector3(0, ROAD_Y + 0.03, 0)
+			var o := pts[0] + Vector3(0, ROAD_Y + 0.05, 0)
 			var a: Vector3 = o + nors[0] * l0 + tans[0] * f0
 			var b: Vector3 = o + nors[0] * (l0 + cw) + tans[0] * f0
 			var c := a + tans[0]
@@ -658,9 +743,9 @@ func _grandstand(rng: RandomNumberGenerator, start: Vector3, across: Vector3) ->
 func _pads() -> void:
 	for i in pad_idx:
 		var yaw := atan2(-tans[i].x, -tans[i].z)
-		_box(Vector3(5, 0.08, 6), pts[i] + Vector3(0, ROAD_Y + 0.05, 0), Color("ff9a1f"), yaw, true)
+		_box(Vector3(5, 0.08, 6), pts[i] + Vector3(0, ROAD_Y + 0.07, 0), Color("ff9a1f"), yaw, true)
 		for k in 3:
-			_box(Vector3(3.2, 0.1, 0.5), pts[i] + tans[i] * (k * 1.6 - 1.6) + Vector3(0, ROAD_Y + 0.1, 0), Color("fff2a8"), yaw, true)
+			_box(Vector3(3.2, 0.1, 0.5), pts[i] + tans[i] * (k * 1.6 - 1.6) + Vector3(0, ROAD_Y + 0.12, 0), Color("fff2a8"), yaw, true)
 
 
 # ---------------------------------------------------------------- barriers and bridges
@@ -670,7 +755,7 @@ func _barriers() -> void:
 	bridge.fill(0)
 	for i in pts.size():
 		for q in river_pts:
-			if Vector2(pts[i].x - q.x, pts[i].z - q.z).length() < river_half + 10.0:
+			if Vector2(pts[i].x - q.x, pts[i].z - q.z).length() < half_w + river_half + 5.0:
 				bridge[i] = 1
 				break
 		for l in _lakes:
@@ -704,7 +789,7 @@ func _bridges() -> void:
 		var yaw := atan2(-seg.x, -seg.z)
 		var len := seg.length() + 0.4
 		var nn := (nors[i] + nors[j]).normalized()
-		deck.append(_xf(mid + Vector3(0, ROAD_Y - 0.05, 0), Vector3(half_w * 2.0 + 4.0, 0.1, len), yaw))
+		deck.append(_xf(mid + Vector3(0, ROAD_Y - 0.12, 0), Vector3(half_w * 2.0 + 4.0, 0.12, len), yaw))
 		for side: float in [-1.0, 1.0]:
 			walls.append(_xf(mid + nn * side * (half_w + 1.8) + Vector3(0, 0.6, 0), Vector3(0.7, 1.2, len), yaw))
 	var stone := _mat(Color("a89f91"))

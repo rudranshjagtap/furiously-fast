@@ -7,6 +7,10 @@ var frame := 0
 var track_n := 0
 var results := []
 var race_frame := 0
+var stats := {}
+var used := {}
+var steps := {}
+var spins := 0
 
 
 func _initialize() -> void:
@@ -27,6 +31,7 @@ func _physics_process(_delta: float) -> bool:
 		results.append("%s: %.1f s simulated: %s" % [main.track_list[track_n].name, (frame - race_frame) / 60.0, ", ".join(s.map(func(k): return "%s %s laps=%d" % [k.player_name, main._time(k.finish_ms), k.lap]))])
 		track_n += 1
 		if track_n >= main.track_list.size():
+			print("ITEMS used: ", used, " spins: ", spins, " drift steps (frames): ", steps)
 			for r in results:
 				print("RESULT ", r)
 			return true
@@ -34,6 +39,9 @@ func _physics_process(_delta: float) -> bool:
 		main._load_track(track_n)
 		main._start_countdown()
 		race_frame = frame
+	if frame % 600 == 0:
+		for k in main.karts.values():
+			stats[k.player_name] = stats.get(k.player_name, 0.0) + k.nitro
 	if frame > 60 * 60 * 40:
 		print("TIMEOUT state=", main.state, " ", main.standings().map(func(k): return [k.lap, k.idx, k.progress]))
 		return true
@@ -62,6 +70,16 @@ func _autopilot(k) -> void:
 	if absf(ang) > 0.5 and k.speed > 16.0:
 		k.gas = 0.0
 		k.brake = 1.0 if k.id == 101 else 0.0
+	# Use nitro on straights and items as soon as they arrive (exercises every power-up).
+	if absf(ang) < 0.15 and k.nitro > 0.5:
+		k.use_nitro()
+	if k.item != "":
+		used[k.item] = used.get(k.item, 0) + 1
+		main.items.use(k)
+	if k.drifting:
+		steps[k.drift_step] = steps.get(k.drift_step, 0) + 1
+	if k.spin_time > 1.25:
+		spins += 1
 	# Bot B drifts on sharp bends to exercise drift boosts.
 	if k.id == 102 and absf(ang) > 0.35 and k.speed > 12.0:
 		k.brake = 1.0

@@ -60,6 +60,16 @@ const PEDAL_ZONE := 0.3   # outer 30% of the screen on each side are the pedals
 var tel_speed := 0.0      # km/h, negative when reversing
 var tel_boost := false
 var tel_drift := 0
+var tel_step := 0  # drift step 1..5 from tilt (0 = counter-steer / not drifting)
+var tel_nitro := 0        # nitro meter 0-100
+var tel_item := ""        # power-up held (see ITEM_NAMES)
+var tel_shield := false
+var btn_nitro := false
+var btn_item := false
+const ITEM_NAMES := {"turbo": "TURBO CAN", "oil": "OIL SLICK", "dart": "DART", "shield": "SHIELD", "pulse": "SHOCKWAVE",
+	"barrel": "BARREL", "banana": "BANANA", "marbles": "MARBLES", "tire": "TIRE"}
+const ITEM_COLORS := {"turbo": Color("ff9a1f"), "oil": Color("8e7cc3"), "dart": Color("ff7a1a"), "shield": Color("4fc3ff"), "pulse": Color("6ad1ff"),
+	"barrel": Color("e0402a"), "banana": Color("ffe135"), "marbles": Color("b06cff"), "tire": Color("c9ccd2")}
 var shown_speed := 0.0
 var shown_rpm := 900.0
 var gear := "N"
@@ -100,7 +110,8 @@ func _physics_process(delta: float) -> void:
 			_broadcast_find()
 	else:
 		seq = (seq + 1) & 0xFFFF
-		_send(host_ip, "IN|%d|%d|%.3f|%.2f|%.2f|%s|%d" % [my_id, seq, steer, gas, brake, my_name, my_color])
+		_send(host_ip, "IN|%d|%d|%.3f|%.2f|%.2f|%s|%d|%d" % [my_id, seq, steer, gas, brake, my_name, my_color,
+			(1 if btn_nitro else 0) | (2 if btn_item else 0)])
 		# PC quiet for 3 s: go back to searching (unless an IP was typed in).
 		if last_ack_ms > 0 and now - last_ack_ms > 3000 and manual_ip == "":
 			host_ip = ""
@@ -142,6 +153,14 @@ func _receive() -> void:
 					tel_speed = parts[1].to_float()
 					tel_boost = parts[2] == "1"
 					tel_drift = parts[3].to_int()
+					if parts.size() >= 7:
+						tel_nitro = parts[4].to_int()
+						tel_item = parts[5]
+						tel_shield = parts[6] == "1"
+					var step := parts[7].to_int() if parts.size() >= 8 else 0
+					if tel_drift > 0 and step != tel_step:
+						Input.vibrate_handheld(12 + 6 * step)  # a tick for every drift step
+					tel_step = step
 			"TRK":
 				if parts.size() >= 4:
 					track_cur = parts[1].to_int()
@@ -219,13 +238,33 @@ func _read_tilt() -> void:
 		steer = 0.0
 
 
+## Round NITRO / ITEM buttons in the upper inner part of the pedal zones: [centre, radius].
+func _nitro_button() -> Array:
+	var r := minf(size.x * 0.13, size.y * 0.24)
+	return [Vector2(size.x * 0.865, top_h + r * 0.9), r * 0.55]
+
+
+func _item_button() -> Array:
+	var r := minf(size.x * 0.13, size.y * 0.24)
+	return [Vector2(size.x * 0.135, top_h + r * 0.9), r * 0.55]
+
+
 func _read_buttons() -> void:
 	var g := 0.0
 	var b := 0.0
+	var nb := _nitro_button()
+	var ib := _item_button()
+	var n := false
+	var it := false
 	for pos in _touches.values():
 		if pos.y < top_h:
 			continue
-		if pos.x >= size.x * (1.0 - PEDAL_ZONE):
+		if pos.distance_to(nb[0]) < nb[1] * 1.15:
+			n = true
+			g = 1.0  # thumb on NITRO keeps the gas down too
+		elif pos.distance_to(ib[0]) < ib[1] * 1.15:
+			it = true
+		elif pos.x >= size.x * (1.0 - PEDAL_ZONE):
 			g = 1.0
 		elif pos.x <= size.x * PEDAL_ZONE:
 			b = 1.0
@@ -233,11 +272,23 @@ func _read_buttons() -> void:
 		g = 1.0
 	if Input.is_physical_key_pressed(KEY_DOWN):
 		b = 1.0
+	if Input.is_physical_key_pressed(KEY_N):
+		n = true
+	if Input.is_physical_key_pressed(KEY_I):
+		it = true
 	if garage and garage.visible:
 		g = 0.0
 		b = 0.0
+		n = false
+		it = false
+	if n and not btn_nitro:
+		Input.vibrate_handheld(30)
+	if it and not btn_item and tel_item != "":
+		Input.vibrate_handheld(30)
 	gas = g
 	brake = b
+	btn_nitro = n
+	btn_item = it
 
 
 func _input(event: InputEvent) -> void:
@@ -563,16 +614,55 @@ func _draw() -> void:
 	if tel_boost:
 		info = "BOOST!"
 	elif tel_drift > 0:
-		info = "DRIFT " + ("●●" if tel_drift == 2 else "●")
+		info = "DRIFT %s%s  +NITRO" % ["|".repeat(tel_step), ".".repeat(5 - tel_step)]
 	var parts := info.split("   ")
 	for i in mini(parts.size(), 2):
 		draw_string(font, Vector2(cd.position.x, cd.position.y + r * (0.96 + 0.15 * i)), parts[i], HORIZONTAL_ALIGNMENT_CENTER, cd.size.x, int(r * 0.12), Color("ffcc33"))
 
 	_pedal(Vector2(w * 0.11, h), r, brake > 0.0, true)
 	_pedal(Vector2(w * 0.89, h), r, gas > 0.0, false)
+	_draw_nitro_button(font)
+	_draw_item_button(font)
 	_steering_wheel(Vector2(w / 2.0, h - r * 0.2), r * 1.45, steer * deg_to_rad(110))
 
 	draw_string(font, Vector2(0, h - 10), "tilt %+.2f" % steer, HORIZONTAL_ALIGNMENT_CENTER, w, 16, Color(1, 1, 1, 0.35))
+
+
+func _draw_nitro_button(font: Font) -> void:
+	var nb := _nitro_button()
+	var c: Vector2 = nb[0]
+	var R: float = nb[1]
+	var full := tel_nitro >= 15
+	draw_circle(c, R, Color("0d1a26") if not btn_nitro else Color("16314a"))
+	draw_arc(c, R - R * 0.09, 0, TAU, 64, Color(1, 1, 1, 0.08), R * 0.16, true)
+	# Full meter: the ring turns pulsing gold so you know it's fully charged.
+	var maxed := tel_nitro >= 100
+	var pulse := 0.5 + 0.5 * sin(Time.get_ticks_msec() / 1000.0 * 8.0)
+	var ring := Color("ffcc33").lerp(Color("ff7a1a"), pulse) if maxed else Color("3fa9ff")
+	if tel_nitro > 0:
+		draw_arc(c, R - R * 0.09, -PI / 2.0, -PI / 2.0 + TAU * tel_nitro / 100.0, 64, ring, R * 0.16, true)
+	if maxed:
+		draw_arc(c, R * 1.1, 0, TAU, 64, Color(1, 0.8, 0.2, 0.3 + 0.4 * pulse), R * 0.07, true)
+	draw_string(font, c + Vector2(-R, R * 0.05), "NITRO", HORIZONTAL_ALIGNMENT_CENTER, R * 2.0, int(R * 0.3),
+		ring.lightened(0.2) if maxed else (Color("7fd0ff") if full else Color(1, 1, 1, 0.35)))
+	draw_string(font, c + Vector2(-R, R * 0.42), "READY" if maxed else "%d%%" % tel_nitro, HORIZONTAL_ALIGNMENT_CENTER, R * 2.0, int(R * 0.2), Color(1, 1, 1, 0.6))
+
+
+func _draw_item_button(font: Font) -> void:
+	var ib := _item_button()
+	var c: Vector2 = ib[0]
+	var R: float = ib[1]
+	var col: Color = ITEM_COLORS.get(tel_item, Color(0.4, 0.4, 0.45))
+	draw_circle(c, R, Color("1a1410") if not btn_item else Color("3a2a14"))
+	draw_arc(c, R - R * 0.09, 0, TAU, 64, col if tel_item != "" else Color(1, 1, 1, 0.08), R * 0.16, true)
+	if tel_item == "":
+		draw_string(font, c + Vector2(-R, R * 0.05), "ITEM", HORIZONTAL_ALIGNMENT_CENTER, R * 2.0, int(R * 0.3), Color(1, 1, 1, 0.3))
+		draw_string(font, c + Vector2(-R, R * 0.42), "hit a ? crate", HORIZONTAL_ALIGNMENT_CENTER, R * 2.0, int(R * 0.15), Color(1, 1, 1, 0.35))
+	else:
+		draw_string(font, c + Vector2(-R, R * 0.02), ITEM_NAMES.get(tel_item, tel_item.to_upper()), HORIZONTAL_ALIGNMENT_CENTER, R * 2.0, int(R * 0.22), col.lightened(0.3))
+		draw_string(font, c + Vector2(-R, R * 0.42), "TAP TO USE", HORIZONTAL_ALIGNMENT_CENTER, R * 2.0, int(R * 0.15), Color(1, 1, 1, 0.6))
+	if tel_shield:
+		draw_arc(c, R * 1.12, 0, TAU, 64, Color(0.3, 0.8, 1.0, 0.7), 3.0, true)
 
 
 ## Fake gearbox so the rev counter and gear look alive (6 gears, shift at 7000 rpm).
