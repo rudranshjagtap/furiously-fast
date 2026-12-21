@@ -614,7 +614,7 @@ func _draw() -> void:
 	if tel_boost:
 		info = "BOOST!"
 	elif tel_drift > 0:
-		info = "DRIFT %s%s  +NITRO" % ["|".repeat(tel_step), ".".repeat(5 - tel_step)]
+		info = "DRIFT %s%s" % ["|".repeat(tel_step), ".".repeat(5 - tel_step)]
 	var parts := info.split("   ")
 	for i in mini(parts.size(), 2):
 		draw_string(font, Vector2(cd.position.x, cd.position.y + r * (0.96 + 0.15 * i)), parts[i], HORIZONTAL_ALIGNMENT_CENTER, cd.size.x, int(r * 0.12), Color("ffcc33"))

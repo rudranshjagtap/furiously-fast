@@ -449,6 +449,7 @@ func _make_view(id: int) -> void:
 	var k = karts[id]
 	var box := SubViewportContainer.new()
 	box.stretch = true
+	box.clip_contents = true  # speed lines must not spill into the next player's view
 	box.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	var vp := SubViewport.new()
 	vp.world_3d = get_viewport().world_3d

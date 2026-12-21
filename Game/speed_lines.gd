@@ -84,7 +84,7 @@ func _draw_nitro(sz: Vector2) -> void:
 		return
 	var w := clampf(sz.x * 0.28, 140.0, 360.0)
 	var h := clampf(sz.y * 0.035, 12.0, 24.0)
-	var pos := Vector2(18, sz.y - h - 52)  # above the screen help text
+	var pos := Vector2(18, sz.y - h - 74)  # above the screen help text
 	var full: bool = kart.nitro >= 0.999
 	var burning: bool = kart.nitro_time > 0.0
 	var t := Time.get_ticks_msec() / 1000.0
@@ -100,5 +100,6 @@ func _draw_nitro(sz: Vector2) -> void:
 		draw_rect(Rect2(pos - Vector2(5, 5), Vector2(w + 10, h + 10)), Color(1, 0.8, 0.2, glow), false, 3.0)
 	var font := get_theme_default_font()
 	var label := "NITRO READY" if full and not burning else ("NITRO!" if burning else "NITRO")
+	draw_string_outline(font, pos + Vector2(0, -8), label, HORIZONTAL_ALIGNMENT_LEFT, -1, int(h * 1.1), 4, Color(0, 0, 0, 0.8))
 	draw_string(font, pos + Vector2(0, -8), label, HORIZONTAL_ALIGNMENT_LEFT, -1, int(h * 1.1),
 		fill_col if full or burning else Color(1, 1, 1, 0.85))

@@ -9,6 +9,15 @@ Phones are tilt steering wheels for a racing game on your PC. Two Godot 4.7 proj
 - `Controller` : the Android app. Hold the phone sideways like a wheel and tilt to steer.
   Right half of the screen = gas, left half = brake.
 
+
+## Screenshots
+
+![4-player split screen: drift, shield and minimap](docs/screenshots/01_4player_splitscreen_drift_shield_minimap.png)
+![Start grid with traffic light and grandstands](docs/screenshots/03_start_grid_traffic_light_grandstands.png)
+![Phone controller dashboard](docs/screenshots/08_phone_controller_dashboard.png)
+
+More in [docs/screenshots](docs/screenshots).
+
 ## 1. Run the game on the PC
 1. Godot 4.7 > Project Manager > Import > `PhoneRacer\Game\project.godot` > F5.
 2. The first time, Windows asks to let Godot through the firewall: click **Allow** and tick
